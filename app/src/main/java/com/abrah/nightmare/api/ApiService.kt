@@ -134,7 +134,7 @@ class ApiService : LanguageService() {
         private const val CHANNEL = "api"
         internal const val NOTIFICATION_ID = 8820
         internal const val ADDRESS_CHECK_MS = 15_000L
-        private const val ACTION_STOP = "com.abrah.nightmare.api.STOP"
+        private val ACTION_STOP = "${com.abrah.nightmare.BuildConfig.APPLICATION_ID}.api.STOP"
 
         /** ⭐ Start or stop the service to match the setting. */
         fun syncWith(ctx: Context) {

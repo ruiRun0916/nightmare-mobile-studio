@@ -12677,6 +12677,166 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun cancelBatchRun() { cancelBatch = true }
 
+    // ---- Mod: Prompt Preset Library & Batch Matrix serial queue ----------
+
+    val promptPresetStore by lazy {
+        com.abrah.nightmare.prompt.PromptPresetStore(
+            com.abrah.nightmare.prompt.PromptPresetStore.defaultFile(getApplication<Application>().filesDir)
+        )
+    }
+
+    var batchQueueState by mutableStateOf(com.abrah.nightmare.batch.BatchQueueState())
+        private set
+
+    var batchKeepScreenOn by mutableStateOf(false)
+        private set
+
+    private val batchQueueController by lazy {
+        com.abrah.nightmare.batch.BatchQueueController(getApplication()) { next ->
+            batchQueueState = next
+        }
+    }
+
+    fun pauseBatchQueue() { batchQueueController.pause() }
+    fun resumeBatchQueue() { batchQueueController.resume() }
+    fun cancelBatchQueue() {
+        cancelBatch = true
+        batchQueueController.cancel()
+    }
+
+    /**
+     * Runs a 4-mode [com.abrah.nightmare.batch.BatchMatrixSpec] strictly serially.
+     *
+     * Note: [com.abrah.nightmare.batch.BatchMatrixItem.baseImageUri] ONLY overrides
+     * the primary `core.image` node feeding the sampler/base chain (never `EXTRA_REFS`
+     * reference image ports).
+     */
+    fun runBatchMatrix(spec: com.abrah.nightmare.batch.BatchMatrixSpec) = run("batch", ::canvasModels) {
+        releaseBeforeRun()
+        fitChainedImageToImage()
+        val items = spec.expand()
+        if (items.isEmpty()) {
+            runError = "批量矩阵配置无效：请至少输入 1 条提示词。"
+            return@run
+        }
+        runLog = com.abrah.nightmare.canvas.RunLogState(startedAtMs = android.os.SystemClock.elapsedRealtime())
+        if (!modelsPresentOrAsk()) return@run
+        cutCharacters()
+
+        val baseGraph = canvas.workflow.graph
+        val types = typesFor(baseGraph)
+        if (!ops.ensureBackendFor(baseGraph, types)) {
+            runError = backendRefusal(graphNamesNoKey(baseGraph))
+            return@run
+        }
+        val terminals = terminalImageNodes(baseGraph, types)
+        if (terminals.size != 1) {
+            runError = if (terminals.isEmpty()) text(R.string.batch_nothing_to_collect)
+            else text(R.string.batch_two_endings, terminals.joinToString(", "))
+            return@run
+        }
+        val terminal = terminals.single()
+
+        // Find the primary base image node (explicitly NOT an EXTRA_REFS reference node).
+        val refSourceIds = baseGraph.nodes.flatMap { n ->
+            n.inputs.entries
+                .filter { (port, _) -> port in com.abrah.nightmare.SdSampler.EXTRA_REFS }
+                .map { (_, src) -> src.node }
+        }.toSet()
+        val primaryImageNode = baseGraph.nodes.firstOrNull {
+            it.type == "core.image" && it.id !in refSourceIds
+        }
+        val promptNode = baseGraph.nodes.lastOrNull { it.type == com.abrah.nightmare.LoraNotes.PROMPT_TYPE }
+        val samplerNode = baseGraph.nodes.firstOrNull { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }
+
+        val batchId = "bm" + System.currentTimeMillis()
+        val started = android.os.SystemClock.elapsedRealtime()
+        val upscaler = UpscalerChoice.nodeDefault()
+        cancelBatch = false
+        batchKeepScreenOn = spec.keepScreenOn
+        canvasStatus.clear()
+        runError = null
+        say("batch matrix: ${items.size} jobs (${spec.detectMode().labelZh})")
+
+        val finalState = try {
+            batchQueueController.execute(
+                items = items,
+                keepScreenOn = spec.keepScreenOn,
+                runItem = { item ->
+                    if (cancelBatch) return@execute null
+                    batchProgress = item.index to item.total
+                    var g = baseGraph
+                    if (item.baseImageUri != null && primaryImageNode != null) {
+                        g = g.withParams(primaryImageNode.id, mapOf("uri" to item.baseImageUri))
+                    }
+                    if (promptNode != null) {
+                        g = g.withParams(promptNode.id, mapOf("prompt" to item.prompt))
+                    }
+                    if (samplerNode != null) {
+                        g = g.withParams(samplerNode.id, mapOf("seed" to item.seed.toString()))
+                    }
+                    val graph = MediaOutputNode.nameUpscaler(g, upscaler)
+                    runLog = com.abrah.nightmare.canvas.RunLogState(
+                        startedAtMs = android.os.SystemClock.elapsedRealtime()
+                    )
+                    if (item.index > 1 && !ops.ensureBackendFor(graph, typesFor(graph))) {
+                        val msg = backendRefusal(graphNamesNoKey(graph))
+                        runError = msg
+                        return@execute msg
+                    }
+                    val fixed = PromptPrefix.of(getApplication(), graph)
+                    val r = ops.runWorkflow(
+                        canvas.workflow.copy(graph = graph),
+                        freshNextTime = true,
+                        onStart = { id, _ ->
+                            logNodeStart(id)
+                            CrashReport.stage(getApplication(), id)
+                        },
+                        onNode = ::noteNodeRun,
+                        onProgress = { id, step, total ->
+                            canvasStatus[id] = NodeStatus(progress = runLog.nodeStep(step, total))
+                            logProgress(id, step, total)
+                        },
+                        onPhase = { _, ph -> if (runLog.phase != ph) runLog = runLog.copy(phase = ph) },
+                        onLog = ::noteLog,
+                    )
+                    lastRunMs = r.totalMs
+                    partialRun = emptySet()
+                    landBatchRun(r)
+                    rememberRanFlow(r, canvas.workflow.copy(graph = graph), fixed)
+                    (r.outputs[terminal]?.previewImage())?.let { img ->
+                        keepResult(
+                            img.id,
+                            flow = canvas.workflow.copy(graph = graph),
+                            batchId = batchId,
+                            batchLabel = item.label,
+                            from = terminal,
+                        )
+                    }
+                    if (r.waiting != null) {
+                        stopForPerson(r)
+                        return@execute "${r.waiting.first} 需要人工确认"
+                    }
+                    if (r.error != null) {
+                        val err = learnFromFailure(r.error)
+                        runError = err
+                        offerDownloadFor(r)
+                        return@execute err
+                    }
+                    null
+                },
+                onAfterItem = {
+                    // Release temporary Bitmap / thumbnail caches between items to prevent OOM on 12GB RAM.
+                    trimPictureCaches()
+                },
+            )
+        } finally {
+            batchKeepScreenOn = false
+            batchProgress = null
+        }
+        settleBatch(batchId, finalState.completedCount, items.size, started)
+    }
+
     /**
      * ⭐ One run of a sweep landed: the canvas shows it.
      *

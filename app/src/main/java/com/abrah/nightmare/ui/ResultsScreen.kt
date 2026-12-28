@@ -240,7 +240,34 @@ fun ResultsScreen(
     var editingFace by remember { mutableStateOf<Result?>(null) }
     editingFace?.let { r -> FaceEditFor(r, imageFor, onEditFace, onToast) { editingFace = null } }
 
+    var showSharedTab by remember { mutableStateOf(false) }
+
     Column(modifier.fillMaxSize()) {
+        // 1-tap source switcher: App Results (masonry) vs Shared Public Gallery (Pictures/Nightmare/)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.material3.FilterChip(
+                selected = !showSharedTab,
+                onClick = { showSharedTab = false },
+                label = { Text("应用结果 (${results.size})", fontSize = 12.sp) },
+                shape = RoundedCornerShape(10.dp),
+            )
+            androidx.compose.material3.FilterChip(
+                selected = showSharedTab,
+                onClick = { showSharedTab = true },
+                label = { Text("共享相册 · 瀑布流", fontSize = 12.sp) },
+                shape = RoundedCornerShape(10.dp),
+            )
+        }
+        if (showSharedTab) {
+            SharedMasonryGallery(modifier = Modifier.fillMaxSize())
+            return@Column
+        }
         if (results.isEmpty()) {
             if (!read) return@Column
             // ⚠⚠ Says HOW to fill it.
@@ -662,41 +689,50 @@ fun ResultsScreen(
         // screen scrolls that preview into view (the user's ask, 2026-10-06).
         // ⚠ Only when not already fully visible — a tap on a visible preview
         // must not make the grid jump under the finger.
-        val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+        // ⭐ Masonry / Waterfall staggered grid (default in Mod build):
+        // displays every image at its real aspect ratio with minimal cropping.
+        val staggeredState = androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState()
         LaunchedEffect(shownIndex) {
-            val info = grid.layoutInfo
+            val info = staggeredState.layoutInfo
             val seen = info.visibleItemsInfo.firstOrNull { it.index == shownIndex }
             val inside = seen != null && seen.offset.y >= info.viewportStartOffset &&
                 seen.offset.y + seen.size.height <= info.viewportEndOffset
-            if (!inside) grid.animateScrollToItem(shownIndex)
-        }
-        val thumbs: @Composable (Modifier, Boolean) -> Unit = { gridModifier, frameShown -> androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-            state = grid,
-            // ⭐ Four across on most phones with 8dp gutters (Violet Studio), more on a wide screen.
-            columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(RESULT_THUMB_MIN),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = gridModifier,
-        ) {
-            items(items.size, key = { items[it].id }) { i ->
-                val r = items[i]
-                HistoryThumb(
-                    thumb = thumbnailFor(r.id),
-                    unreadable = unreadable(r.id),
-                    inFrame = r.id == shown.id,
-                    picked = r.id in selected,
-                    favourite = r.favourite,
-                    isClip = r.videoPath != null,
-                    label = resultTileLabel(context, r, i + 1, items.size),
-                    // ⚠ Folded, there is no frame to show it in: a tap opens it full screen.
-                    onClick = {
-                        if (selecting) onToggleSelect(r)
-                        else { shownId = r.id; if (!frameShown) onView(r, items) }
-                    },
-                    onLongClick = { onToggleSelect(r) },
-                )
+            if (!inside && shownIndex >= 0 && shownIndex < items.size) {
+                staggeredState.animateScrollToItem(shownIndex)
             }
-        } }
+        }
+        val thumbs: @Composable (Modifier, Boolean) -> Unit = { gridModifier, frameShown ->
+            androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid(
+                state = staggeredState,
+                columns = androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells.Adaptive(148.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalItemSpacing = 8.dp,
+                modifier = gridModifier,
+            ) {
+                items(items.size, key = { items[it].id }) { i ->
+                    val r = items[i]
+                    val realRatio = if (r.width > 0 && r.height > 0) {
+                        (r.width.toFloat() / r.height.toFloat()).coerceIn(0.45f, 2.2f)
+                    } else 1f
+                    HistoryThumb(
+                        thumb = thumbnailFor(r.id),
+                        unreadable = unreadable(r.id),
+                        inFrame = r.id == shown.id,
+                        picked = r.id in selected,
+                        favourite = r.favourite,
+                        isClip = r.videoPath != null,
+                        aspectRatio = realRatio,
+                        label = resultTileLabel(context, r, i + 1, items.size),
+                        // ⚠ Folded, there is no frame to show it in: a tap opens it full screen.
+                        onClick = {
+                            if (selecting) onToggleSelect(r)
+                            else { shownId = r.id; if (!frameShown) onView(r, items) }
+                        },
+                        onLongClick = { onToggleSelect(r) },
+                    )
+                }
+            }
+        }
         if (sideways) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             frame(Modifier.weight(1f).fillMaxHeight().padding(bottom = 4.dp))
             Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -1411,6 +1447,7 @@ private fun HistoryThumb(
     picked: Boolean,
     favourite: Boolean,
     isClip: Boolean = false,
+    aspectRatio: Float = 1f,
     /** ⭐ What TalkBack says ([resultTileLabel]). */
     label: String,
     onClick: () -> Unit,
@@ -1421,7 +1458,7 @@ private fun HistoryThumb(
     val said = if (thumb == null && unreadable) stringResource(R.string.results_cd_tile_note, label, stringResource(R.string.results_unreadable)) else label
     Box(
         Modifier
-            .aspectRatio(1f)
+            .aspectRatio(aspectRatio)
             .clip(ThumbShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
             // ⭐ "In the frame" as `selected`, so a test can see which thumb the frame shows.

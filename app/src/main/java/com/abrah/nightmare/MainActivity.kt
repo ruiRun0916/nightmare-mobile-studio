@@ -4,6 +4,7 @@ import com.abrah.nightmare.ui.StudioButton
 import com.abrah.nightmare.ui.StudioOutlinedButton
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import com.abrah.nightmare.ui.LoraBrowserContent
 import android.content.Intent
 import android.os.Bundle
@@ -227,6 +228,14 @@ class MainActivity : LanguageActivity() {
             )
             // ⭐ Ask the chip once, at first launch (the user's call, 2026-09-17).
             androidx.compose.runtime.LaunchedEffect(Unit) { vm.probeVideoSupport() }
+            // Keep screen awake during long Batch Matrix runs when enabled.
+            androidx.compose.runtime.LaunchedEffect(vm.batchKeepScreenOn) {
+                if (vm.batchKeepScreenOn) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
             // ⭐ GitHub #107: pictures shared in from another app go to the Send to dialog.
             val sharedNow = shared.value
             androidx.compose.runtime.LaunchedEffect(sharedNow) {
@@ -894,6 +903,132 @@ fun HarnessScreen(
                 onDismiss = vm::closeBatch,
                 onRun = { spec -> vm.closeBatch(); vm.runBatch(spec) },
             )
+        }
+
+        // ---- Mod 1-tap Quick Bar: Prompt Presets / Batch Matrix / Shared Gallery ----
+        var showPromptPresets by remember { mutableStateOf(false) }
+        var showBatchMatrix by remember { mutableStateOf(false) }
+        var showSharedGallery by remember { mutableStateOf(false) }
+        var batchPresetPrompts by remember { mutableStateOf<List<String>>(emptyList()) }
+
+        val activePromptNode = vm.canvas.workflow.graph.nodes.lastOrNull {
+            it.type == com.abrah.nightmare.LoraNotes.PROMPT_TYPE
+        }
+        val currentPromptText = activePromptNode?.params?.get("prompt").orEmpty()
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(top = 58.dp, start = 12.dp, end = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            androidx.compose.material3.Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                tonalElevation = 4.dp,
+                shadowElevation = 2.dp,
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp, MaterialTheme.colorScheme.outlineVariant,
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.FilterChip(
+                        selected = showPromptPresets,
+                        onClick = { showPromptPresets = true },
+                        label = { Text("提示词库", fontSize = 12.sp) },
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    androidx.compose.material3.FilterChip(
+                        selected = showBatchMatrix,
+                        onClick = {
+                            batchPresetPrompts = emptyList()
+                            showBatchMatrix = true
+                        },
+                        label = { Text("批量矩阵", fontSize = 12.sp) },
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    androidx.compose.material3.FilterChip(
+                        selected = showSharedGallery,
+                        onClick = { showSharedGallery = true },
+                        label = { Text("共享图库", fontSize = 12.sp) },
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                }
+            }
+
+            if (vm.batchQueueState.running || vm.batchQueueState.completedCount > 0) {
+                com.abrah.nightmare.ui.BatchQueueStatusCard(
+                    state = vm.batchQueueState,
+                    onPause = vm::pauseBatchQueue,
+                    onResume = vm::resumeBatchQueue,
+                    onCancel = vm::cancelBatchQueue,
+                )
+            }
+        }
+
+        if (showPromptPresets) {
+            com.abrah.nightmare.ui.PromptPresetSheet(
+                store = vm.promptPresetStore,
+                onDismiss = { showPromptPresets = false },
+                onSelectReplace = { preset ->
+                    activePromptNode?.let { node ->
+                        val nextParams = buildMap {
+                            put("prompt", preset.prompt)
+                            if (preset.negative.isNotBlank()) put("negative", preset.negative)
+                        }
+                        val nextGraph = vm.canvas.workflow.graph.withParams(node.id, nextParams)
+                        vm.updateCanvas(
+                            vm.canvas.copy(workflow = vm.canvas.workflow.copy(graph = nextGraph))
+                        )
+                        vm.toast("已填入预设：${preset.title}")
+                    } ?: vm.toast("当前流程没有提示词节点")
+                },
+                onSelectAppend = { preset ->
+                    activePromptNode?.let { node ->
+                        val merged = listOf(currentPromptText.trim(), preset.prompt.trim())
+                            .filter { it.isNotEmpty() }
+                            .joinToString(", ")
+                        val nextGraph = vm.canvas.workflow.graph.withParams(node.id, mapOf("prompt" to merged))
+                        vm.updateCanvas(
+                            vm.canvas.copy(workflow = vm.canvas.workflow.copy(graph = nextGraph))
+                        )
+                        vm.toast("已追加预设：${preset.title}")
+                    } ?: vm.toast("当前流程没有提示词节点")
+                },
+                onUseForBatch = { presets ->
+                    batchPresetPrompts = presets.map { it.prompt }
+                    showPromptPresets = false
+                    showBatchMatrix = true
+                },
+            )
+        }
+
+        if (showBatchMatrix) {
+            com.abrah.nightmare.ui.BatchMatrixDialog(
+                initialPrompt = currentPromptText,
+                initialPromptsFromPresets = batchPresetPrompts,
+                onOpenPromptPresets = {
+                    showBatchMatrix = false
+                    showPromptPresets = true
+                },
+                onDismiss = { showBatchMatrix = false },
+                onStart = { spec ->
+                    showBatchMatrix = false
+                    vm.runBatchMatrix(spec)
+                },
+            )
+        }
+
+        if (showSharedGallery) {
+            com.abrah.nightmare.ui.PullDownSheet(onDismiss = { showSharedGallery = false }) {
+                com.abrah.nightmare.ui.SharedMasonryGallery(modifier = Modifier.fillMaxSize())
+            }
         }
 
     // ⭐⭐⭐ The sidebar. ⚠ Drawn by whatever is on top: the canvas, or — through the sheet's

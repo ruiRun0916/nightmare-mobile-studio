@@ -3,6 +3,7 @@
       简体中文. ⚠ Keys and %1$s ordering follow values/strings.xml exactly; the
       positional markers exist so word order can differ from English.
     -->
+    <string name="app_name">Nightmare 增强版</string>
     <string name="nav_models">模型</string>
     <string name="nav_flows">流程</string>
     <string name="nav_results">结果</string>

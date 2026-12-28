@@ -103,7 +103,7 @@ class BackendKeepAliveService : LanguageService() {
         private const val NOTIFICATION_ID = 2
 
         private const val EXTRA_TEXT = "text"
-        private const val ACTION_FREE = "com.abrah.nightmare.FREE_MEMORY"
+        private val ACTION_FREE = "${BuildConfig.APPLICATION_ID}.FREE_MEMORY"
 
         /** ⭐ The reasons the process is held up — see [hold]. */
         const val BACKEND = "backend"

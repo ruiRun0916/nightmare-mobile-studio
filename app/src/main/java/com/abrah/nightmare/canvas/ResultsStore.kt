@@ -812,6 +812,24 @@ class ResultsStore(
     /** Bytes on disk, for a line that tells the user what this is costing. */
     fun bytes(): Long =
         dir.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
+
+    /**
+     * Removes any metadata/log/sidecar records whose backing PNG file no longer exists on disk.
+     * Returns the list of pruned result IDs so callers can evict thumbnail/image caches.
+     */
+    fun pruneMissing(): List<String> {
+        val pruned = mutableListOf<String>()
+        val files = dir.listFiles().orEmpty()
+        for (f in files) {
+            if (!f.isFile || !f.name.endsWith(".json")) continue
+            val id = f.name.removeSuffix(".json")
+            if (!png(id).isFile) {
+                delete(id)
+                pruned += id
+            }
+        }
+        return pruned
+    }
 }
 
 /**

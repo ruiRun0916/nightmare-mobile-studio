@@ -45,6 +45,14 @@ object ModelStorage {
     /** ⭐ The folder under `Download/`, named in the UI as written here. */
     const val FOLDER = "Nightmare"
 
+    /** Official upstream package name, referenced for shared-model guidance. */
+    const val OFFICIAL_PACKAGE = "com.abrah.nightmare"
+
+    /** Restricted path where the official app stores models by default. */
+    const val OFFICIAL_PRIVATE_PATH = "Android/data/$OFFICIAL_PACKAGE/files"
+
+    private const val KEY_CUSTOM_ROOT = "models_custom_root"
+
     /**
      * ⚠ The subtrees that are MODELS and move with the choice. `downloads/`
      * (part-files) does not: a half-download is scratch, not a model.
@@ -58,10 +66,43 @@ object ModelStorage {
      * model into the folder nobody is reading.
      */
     @Volatile private var cached: Place? = null
+    @Volatile private var cachedCustomRoot: String? = null
+    @Volatile private var customRootLoaded = false
 
     fun place(context: Context): Place = cached ?: run {
         val raw = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY, null)
-        (Place.entries.firstOrNull { it.name == raw } ?: Place.APP).also { cached = it }
+        val picked = Place.entries.firstOrNull { it.name == raw }
+        // In the Mod build, prefer the shared public Download/Nightmare folder whenever
+        // All Files Access is available and the user has not explicitly pinned APP.
+        val resolved = picked ?: if (hasAccess()) Place.DOWNLOAD else Place.APP
+        resolved.also { if (picked != null) cached = it }
+    }
+
+    /** Optional user-picked custom model root directory (path), or null to use [place]. */
+    fun customRoot(context: Context): File? {
+        if (!customRootLoaded) {
+            cachedCustomRoot = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getString(KEY_CUSTOM_ROOT, null)?.takeIf { it.isNotBlank() }
+            customRootLoaded = true
+        }
+        return cachedCustomRoot?.let { File(it) }?.takeIf { it.isDirectory }
+    }
+
+    /** Set or clear a custom model root directory. Uses `commit` to avoid racing subsequent reads. */
+    fun setCustomRoot(context: Context, path: String?) {
+        val cleaned = path?.trim()?.takeIf { it.isNotEmpty() }
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().apply {
+            if (cleaned == null) remove(KEY_CUSTOM_ROOT) else putString(KEY_CUSTOM_ROOT, cleaned)
+        }.commit()
+        cachedCustomRoot = cleaned
+        customRootLoaded = true
+    }
+
+    /** True if the shared `Download/Nightmare/models` folder already contains model files. */
+    fun hasSharedModels(context: Context): Boolean {
+        if (!hasAccess()) return false
+        val models = File(rootFor(context, Place.DOWNLOAD), "models")
+        return models.isDirectory && !models.listFiles().isNullOrEmpty()
     }
 
     private const val KEY_MOVING = "models_moving_from"
@@ -107,8 +148,8 @@ object ModelStorage {
         )
     }
 
-    /** ⭐ The root every model path is built from. */
-    fun root(context: Context): File = rootFor(context, place(context))
+    /** ⭐ The root every model path is built from. Honors [customRoot] when set and readable. */
+    fun root(context: Context): File = customRoot(context) ?: rootFor(context, place(context))
 
     /** Whether this app holds All files access. */
     fun hasAccess(): Boolean =

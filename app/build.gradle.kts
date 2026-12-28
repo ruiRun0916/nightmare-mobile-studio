@@ -1,4 +1,4 @@
-﻿import java.text.SimpleDateFormat
+import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Properties
 
@@ -40,7 +40,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.abrah.nightmare"
+        applicationId = "com.abrah.nightmare.mod"
         // 31 to match DreamUI. The backend and QNN runtime set the real floor;
         // there is no reason to support anything the NPU path cannot run on.
         minSdk = 31

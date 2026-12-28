@@ -457,7 +457,7 @@ fun SettingsScreen(
                 val inDownload = modelsPlace == com.abrah.nightmare.ModelStorage.Place.DOWNLOAD
                 SourceRow(
                     label = stringResource(R.string.models_folder_app),
-                    detail = "Android/data/com.abrah.nightmare/files",
+                    detail = "Android/data/${com.abrah.nightmare.BuildConfig.APPLICATION_ID}/files",
                     selected = !inDownload,
                     onSelect = { onModelsPlace(com.abrah.nightmare.ModelStorage.Place.APP) },
                 )
@@ -467,6 +467,38 @@ fun SettingsScreen(
                     selected = inDownload,
                     onSelect = { onModelsPlace(com.abrah.nightmare.ModelStorage.Place.DOWNLOAD) },
                 )
+                // Dual-install sharing guidance & live status
+                val hasShared = remember(storageAccess, modelsPlace) {
+                    com.abrah.nightmare.ModelStorage.hasSharedModels(ctx)
+                }
+                Text(
+                    text = buildString {
+                        append("双开共享提示：官方版默认位于 ${com.abrah.nightmare.ModelStorage.OFFICIAL_PRIVATE_PATH}（系统隔离）。")
+                        append("将官方版与修改版都切换至 Download/${com.abrah.nightmare.ModelStorage.FOLDER} 并授予「所有文件访问」，即可零拷贝共享同一套模型。")
+                        if (hasShared) append("（已检测到共享模型目录）")
+                    },
+                    style = NoteTextStyle,
+                    color = if (hasShared) Success else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                // Persistent keep-screen-on default for batch queue runs
+                val modPrefs = remember(ctx) { ctx.getSharedPreferences("nightmare_mod.prefs", android.content.Context.MODE_PRIVATE) }
+                var keepAwakeDefault by remember {
+                    mutableStateOf(modPrefs.getBoolean("batch_keep_screen_on", true))
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("批量队列默认保持亮屏（防息屏杀后台）", style = MaterialTheme.typography.bodyMedium)
+                    androidx.compose.material3.Switch(
+                        checked = keepAwakeDefault,
+                        onCheckedChange = { checked ->
+                            keepAwakeDefault = checked
+                            modPrefs.edit().putBoolean("batch_keep_screen_on", checked).apply()
+                        },
+                    )
+                }
                 // ⭐ Local Dream's folder, used in place (`LocalDreamModels`) — needs the same access.
                 Text(
                     stringResource(R.string.ld_folder_note),
