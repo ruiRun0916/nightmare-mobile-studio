@@ -75,11 +75,13 @@ android {
         // and does not compile without one. â­ STATIC rather than shared so the
         // STL is linked into libnmqnn.so and no `libc++_shared.so` has to be
         // packaged -- libnmjs.so is C and links none of it either way.
-        externalNativeBuild {
-            cmake {
-                arguments += "-DANDROID_STL=c++_static"
-                // 16 KB page size support.
-                arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+        if (!project.hasProperty("usePrebuiltNative")) {
+            externalNativeBuild {
+                cmake {
+                    arguments += "-DANDROID_STL=c++_static"
+                    // 16 KB page size support.
+                    arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+                }
             }
         }
     }
@@ -89,10 +91,12 @@ android {
     // executable, and its tree is CC BY-NC and uncommittable). libnmjs.so is
     // ours plus MIT QuickJS, so it is a normal Gradle native build -- and that
     // means it cannot silently go stale the way a staged binary can.
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+    if (!project.hasProperty("usePrebuiltNative")) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
         }
     }
 
