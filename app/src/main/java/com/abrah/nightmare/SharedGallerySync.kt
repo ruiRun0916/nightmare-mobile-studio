@@ -18,9 +18,11 @@ import java.io.File
  * public MediaStore folder that official Nightmare writes to via [ImageSaver]).
  *
  * Capabilities:
- * 1. Lists images created by both official Nightmare and Nightmare Mod.
- * 2. Verifies each entry's physical file / stream existence on every scan so any
- *    image deleted by the official app or file manager is pruned immediately.
+ * 1. Lists images created by both official Nightmare and Nightmare Mod (via MediaStore
+ *    AND direct directory scan when All Files Access is granted, so HyperOS MediaStore
+ *    lag never hides newly generated images).
+ * 2. Verifies each entry's physical file existence on every scan so any image deleted
+ *    by the official app or file manager is pruned immediately.
  * 3. Watches MediaStore via [ContentObserver] and the directory via [FileObserver]
  *    (when readable) so changes trigger automatic UI refresh.
  * 4. Deleting an item removes both the MediaStore record and the disk file.
@@ -51,9 +53,15 @@ object SharedGallerySync {
 
     const val RELATIVE_PREFIX = "Pictures/${ImageSaver.FOLDER}"
 
+    private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp")
+
+    /** Whether this app currently has permission to read images created by the official app. */
+    fun hasPermission(context: Context): Boolean = ModelStorage.hasMediaReadAccess(context)
+
     /**
-     * Queries MediaStore for all images in `Pictures/Nightmare/` and filters out
-     * any row whose backing file no longer exists on disk or cannot be opened.
+     * Queries MediaStore for all images in `Pictures/Nightmare/` AND (when All Files
+     * Access is granted) supplements with direct filesystem scan so HyperOS MediaStore
+     * indexing delays or cross-app filtering never hide images.
      *
      * Call off the main thread.
      */
@@ -75,7 +83,9 @@ object SharedGallerySync {
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
 
         val out = mutableListOf<SharedGalleryItem>()
+        val seenPaths = HashSet<String>()
         val staleIds = mutableListOf<Long>()
+        val allFiles = ModelStorage.hasAccess()
 
         runCatching {
             resolver.query(
@@ -100,9 +110,7 @@ object SharedGallerySync {
                     val path = if (dataCol >= 0) cursor.getString(dataCol) else null
                     val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
 
-                    // Existence verification: if the file path is known and missing on disk,
-                    // treat it as deleted and skip it (avoiding ghost thumbnails).
-                    if (path != null && ModelStorage.hasAccess() && !File(path).isFile) {
+                    if (path != null && allFiles && !File(path).isFile) {
                         staleIds += id
                         continue
                     }
@@ -112,6 +120,7 @@ object SharedGallerySync {
 
                     val width = cursor.getInt(wCol)
                     val height = cursor.getInt(hCol)
+                    if (path != null) seenPaths += path
 
                     out += SharedGalleryItem(
                         id = id,
@@ -129,6 +138,38 @@ object SharedGallerySync {
             }
         }
 
+        // Direct filesystem fallback when All Files Access is granted (catches files
+        // written by the official app even before MediaStore finishes indexing).
+        if (allFiles) {
+            val dir = PUBLIC_DIR
+            if (dir.isDirectory) {
+                dir.listFiles().orEmpty()
+                    .filter { it.isFile && it.extension.lowercase() in IMAGE_EXTS && it.length() > 0L }
+                    .forEach { file ->
+                        if (file.absolutePath in seenPaths) return@forEach
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        runCatching { BitmapFactory.decodeFile(file.absolutePath, bounds) }
+                        val syntheticId = -(file.absolutePath.hashCode().toLong() and 0x7FFFFFFFL) - 1L
+                        out += SharedGalleryItem(
+                            id = syntheticId,
+                            uri = Uri.fromFile(file),
+                            name = file.name,
+                            relativePath = "$RELATIVE_PREFIX/",
+                            absolutePath = file.absolutePath,
+                            width = bounds.outWidth.coerceAtLeast(0),
+                            height = bounds.outHeight.coerceAtLeast(0),
+                            sizeBytes = file.length(),
+                            dateAddedMs = file.lastModified(),
+                            mimeType = when (file.extension.lowercase()) {
+                                "jpg", "jpeg" -> "image/jpeg"
+                                "webp" -> "image/webp"
+                                else -> "image/png"
+                            },
+                        )
+                    }
+            }
+        }
+
         // Best-effort cleanup of orphaned MediaStore rows whose disk file vanished.
         for (id in staleIds) {
             runCatching {
@@ -137,7 +178,7 @@ object SharedGallerySync {
             }
         }
 
-        return out
+        return out.sortedByDescending { it.dateAddedMs }
     }
 
     /**
@@ -147,18 +188,30 @@ object SharedGallerySync {
     fun decodeThumbnail(context: Context, item: SharedGalleryItem, maxEdge: Int = 512): Bitmap? {
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(item.uri)?.use {
-                BitmapFactory.decodeStream(it, null, bounds)
-            }
-            val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-            var sample = 1
-            while (longest / sample > maxEdge) sample *= 2
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565 // Half RAM vs ARGB_8888 for thumbnails
-            }
-            context.contentResolver.openInputStream(item.uri)?.use {
-                BitmapFactory.decodeStream(it, null, opts)
+            if (item.uri.scheme == "file" && item.absolutePath != null) {
+                BitmapFactory.decodeFile(item.absolutePath, bounds)
+                val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                var sample = 1
+                while (longest / sample > maxEdge) sample *= 2
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                BitmapFactory.decodeFile(item.absolutePath, opts)
+            } else {
+                context.contentResolver.openInputStream(item.uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                var sample = 1
+                while (longest / sample > maxEdge) sample *= 2
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                context.contentResolver.openInputStream(item.uri)?.use {
+                    BitmapFactory.decodeStream(it, null, opts)
+                }
             }
         }.getOrNull()
     }
@@ -168,9 +221,9 @@ object SharedGallerySync {
      * Returns true if at least one deletion succeeded.
      */
     fun delete(context: Context, item: SharedGalleryItem): Boolean {
-        val resolverDeleted = runCatching {
-            context.contentResolver.delete(item.uri, null, null) > 0
-        }.getOrDefault(false)
+        val resolverDeleted = if (item.uri.scheme == "content") {
+            runCatching { context.contentResolver.delete(item.uri, null, null) > 0 }.getOrDefault(false)
+        } else false
         val fileDeleted = item.absolutePath?.let { path ->
             runCatching {
                 val f = File(path)
@@ -184,8 +237,6 @@ object SharedGallerySync {
      * Registers both a MediaStore [ContentObserver] and (when readable) a [FileObserver]
      * on `Pictures/Nightmare/` to notify [onChanged] whenever the official app or a
      * file manager adds/removes images.
-     *
-     * Returns a handle whose [Watcher.close] unregisters both observers cleanly.
      */
     fun watch(context: Context, onChanged: () -> Unit): Watcher {
         val handler = Handler(Looper.getMainLooper())

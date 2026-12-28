@@ -962,6 +962,48 @@ fun HarnessScreen(
                 }
             }
 
+            if (!vm.storageAccess) {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                androidx.compose.material3.Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f),
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "未授权共享存储，暂看不到官方版模型和相册图片",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        StudioButton(onClick = {
+                            runCatching {
+                                ctx.startActivity(
+                                    Intent(
+                                        android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        android.net.Uri.parse("package:${ctx.packageName}"),
+                                    )
+                                )
+                            }.onFailure {
+                                runCatching {
+                                    ctx.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                }
+                            }
+                        }) {
+                            Text("立即授权", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
             if (vm.batchQueueState.running || vm.batchQueueState.completedCount > 0) {
                 com.abrah.nightmare.ui.BatchQueueStatusCard(
                     state = vm.batchQueueState,

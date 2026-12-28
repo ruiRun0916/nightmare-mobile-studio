@@ -240,7 +240,7 @@ fun ResultsScreen(
     var editingFace by remember { mutableStateOf<Result?>(null) }
     editingFace?.let { r -> FaceEditFor(r, imageFor, onEditFace, onToast) { editingFace = null } }
 
-    var showSharedTab by remember { mutableStateOf(false) }
+    var showSharedTab by remember(results.isEmpty()) { mutableStateOf(results.isEmpty()) }
 
     Column(modifier.fillMaxSize()) {
         // 1-tap source switcher: App Results (masonry) vs Shared Public Gallery (Pictures/Nightmare/)

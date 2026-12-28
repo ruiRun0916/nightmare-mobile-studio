@@ -6199,11 +6199,38 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
 
     /** ⚠ Called on RESUME: continue the choice that sent the person to the system page. */
     fun storageAccessReturned() {
-        storageAccess = ModelStorage.hasAccess()
-        val p = pendingPlace ?: return
+        val granted = ModelStorage.hasAccess()
+        val changed = granted != storageAccess
+        storageAccess = granted
+        ModelStorage.invalidateCache()
+        val p = pendingPlace
         pendingPlace = null
-        if (storageAccess) chooseModelsPlace(p)
-        else say("All files access was not granted. Models stay in app storage", bad = true)
+        if (p != null) {
+            if (granted) chooseModelsPlace(p)
+            else say("All files access was not granted. Models stay in app storage", bad = true)
+            return
+        }
+        if (changed || granted) {
+            refreshAllSharedData()
+        }
+    }
+
+    /** Re-evaluates storage permissions, rescans shared models (including imported Mr.J models), and prunes missing results. */
+    fun refreshAllSharedData() {
+        val ctx = getApplication<Application>()
+        ModelStorage.invalidateCache()
+        storageAccess = ModelStorage.hasAccess()
+        modelsPlace = ModelStorage.place(ctx)
+        refreshStorage()
+        refreshModels()
+        viewModelScope.launch(Dispatchers.IO) {
+            val pruned = runCatching { results.pruneMissing() }.getOrDefault(emptyList())
+            if (pruned.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    pruned.forEach(::forgetCached)
+                }
+            }
+        }
     }
 
     fun dismissMove() { movePlan = null }

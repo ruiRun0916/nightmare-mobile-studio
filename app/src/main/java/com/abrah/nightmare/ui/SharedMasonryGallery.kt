@@ -1,6 +1,14 @@
 package com.abrah.nightmare.ui
 
+import android.Manifest
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,11 +57,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.abrah.nightmare.ModelStorage
 import com.abrah.nightmare.SharedGalleryItem
 import com.abrah.nightmare.SharedGallerySync
 import kotlinx.coroutines.Dispatchers
@@ -62,10 +74,11 @@ import kotlinx.coroutines.withContext
 
 /**
  * Full-screen Masonry / Waterfall gallery backed directly by the shared public
- * `Pictures/Nightmare/` MediaStore directory (Single Source of Truth).
+ * `Pictures/Nightmare/` folder (Single Source of Truth).
  *
- * - Automatically reflects images added or deleted by the official Nightmare app
- *   via [SharedGallerySync.watch] (`ContentObserver` + `FileObserver`).
+ * - Requests / guides the user to grant `MANAGE_EXTERNAL_STORAGE` or `READ_MEDIA_IMAGES`
+ *   (required on Android 13+/HyperOS to see images saved by the official Nightmare app).
+ * - Automatically refreshes on `ON_RESUME`, MediaStore changes, and `FileObserver` events.
  * - Displays every picture at its real aspect ratio using [LazyVerticalStaggeredGrid].
  * - Deleting an image removes both the MediaStore row and the disk file.
  */
@@ -74,29 +87,60 @@ fun SharedMasonryGallery(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf<List<SharedGalleryItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var hasAccess by remember { mutableStateOf(SharedGallerySync.hasPermission(context)) }
+    var hasAllFiles by remember { mutableStateOf(ModelStorage.hasAccess()) }
     var viewingIndex by remember { mutableStateOf<Int?>(null) }
     val thumbCache = remember { mutableStateMapOf<Long, Bitmap>() }
 
     fun reload() {
+        hasAccess = SharedGallerySync.hasPermission(context)
+        hasAllFiles = ModelStorage.hasAccess()
         scope.launch {
             loading = true
             val scanned = withContext(Dispatchers.IO) { SharedGallerySync.scan(context) }
             val validIds = scanned.map { it.id }.toSet()
-            // Evict thumbnails for externally deleted files immediately.
             thumbCache.keys.filter { it !in validIds }.forEach { thumbCache.remove(it) }
             items = scanned
             loading = false
         }
     }
 
+    val mediaPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { reload() }
+
+    fun openAllFilesSettings() {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            )
+            context.startActivity(intent)
+        }.onFailure {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
+        }
+    }
+
     LaunchedEffect(Unit) { reload() }
 
-    DisposableEffect(context) {
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                reload()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         val watcher = SharedGallerySync.watch(context) { reload() }
-        onDispose { watcher.close() }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            watcher.close()
+        }
     }
 
     Column(modifier.fillMaxSize()) {
@@ -126,10 +170,80 @@ fun SharedMasonryGallery(
             }
         }
 
+        // Prominent permission card when Android hides other apps' images
+        if (!hasAccess) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+            ) {
+                Column(
+                    Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "需要授权才能看到官方版生成的图片与共享模型",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Text(
+                        "Android 13+ 默认屏蔽其他应用写入的图片。请点击下方按钮授权后自动刷新。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioButton(onClick = { openAllFilesSettings() }) {
+                            Text("授权所有文件访问")
+                        }
+                        StudioOutlinedButton(onClick = {
+                            val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                Manifest.permission.READ_MEDIA_IMAGES
+                            } else {
+                                Manifest.permission.READ_EXTERNAL_STORAGE
+                            }
+                            mediaPermLauncher.launch(perm)
+                        }) {
+                            Text("仅相册读取")
+                        }
+                    }
+                }
+            }
+        } else if (!hasAllFiles) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "已开启相册读取；如需同时共享模型目录请授权所有文件访问",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    StudioOutlinedButton(onClick = { openAllFilesSettings() }) {
+                        Text("去授权")
+                    }
+                }
+            }
+        }
+
         if (!loading && items.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    "Pictures/Nightmare/ 暂无图片\n官方版或修改版保存到相册的图片会自动出现在这里",
+                    "Pictures/Nightmare/ 暂无可见图片。\n\n" +
+                        "提示：请确认官方版已将图片「保存到相册」到 Pictures/Nightmare/ 目录；" +
+                        "未手动保存的图仅存在于官方版私有目录（Android/data/com.abrah.nightmare），" +
+                        "受系统隔离其他应用无法直接读取。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -235,7 +349,6 @@ private fun SharedGalleryViewerDialog(
                 }
             }
 
-            // Top bar
             val current = items.getOrNull(pagerState.currentPage)
             Row(
                 Modifier
@@ -267,7 +380,6 @@ private fun SharedGalleryViewerDialog(
                 }
             }
 
-            // Bottom filename strip
             current?.let {
                 Row(
                     Modifier

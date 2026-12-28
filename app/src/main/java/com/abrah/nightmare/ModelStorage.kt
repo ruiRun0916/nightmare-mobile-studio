@@ -135,6 +135,27 @@ object ModelStorage {
         return dir.isDirectory && !dir.listFiles().isNullOrEmpty()
     }
 
+    /** Clears cached place/custom-root so the next read re-evaluates permissions and prefs. */
+    fun invalidateCache() {
+        cached = null
+        customRootLoaded = false
+        cachedCustomRoot = null
+    }
+
+    /** True when the app can read photos created by other apps (official Nightmare) in MediaStore. */
+    fun hasMediaReadAccess(context: Context): Boolean {
+        if (hasAccess()) return true
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.READ_MEDIA_IMAGES,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.READ_EXTERNAL_STORAGE,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+    }
+
     /** ⚠ `commit`, not `apply`: a model move follows at once and must not race the write. */
     fun setPlace(context: Context, value: Place) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY, value.name).commit()
